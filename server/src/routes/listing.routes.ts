@@ -238,31 +238,69 @@ listingRouter.post(
   }
 );
 
-// MATCHING LAB SIMULATION REPLAY
+const WEIGHT_KEYS = [
+  'distanceWeight',
+  'capacityWeight',
+  'deadlineWeight',
+  'reliabilityWeight',
+] as const;
+
+type WeightKey = (typeof WEIGHT_KEYS)[number];
+type WeightOverrides = Record<WeightKey, number>;
+
 listingRouter.post(
   '/:id/match-candidates',
   authenticate,
   authorize(['PLATFORM_ADMIN']),
   async (req: Request, res: Response, next: NextFunction) => {
     try {
+      let validatedWeights: WeightOverrides | undefined;
+
+      if (req.body?.weights !== undefined) {
+        const rawWeights = req.body.weights;
+
+        if (typeof rawWeights !== 'object' || rawWeights === null || Array.isArray(rawWeights)) {
+          return next(new AppError('weights must be a valid object', 400, 'INVALID_WEIGHTS'));
+        }
+
+        const parsed = {} as WeightOverrides;
+
+        for (const key of WEIGHT_KEYS) {
+          if (!Object.prototype.hasOwnProperty.call(rawWeights, key)) {
+            return next(new AppError(`Missing required weight field: ${key}`, 400, 'INVALID_WEIGHTS'));
+          }
+
+          const rawVal = rawWeights[key];
+          if (rawVal === undefined || rawVal === null || (typeof rawVal === 'string' && rawVal.trim() === '')) {
+            return next(new AppError(`Weight field ${key} cannot be empty or null`, 400, 'INVALID_WEIGHTS'));
+          }
+
+          if (typeof rawVal === 'boolean' || typeof rawVal === 'object') {
+            return next(new AppError(`Weight field ${key} must be a valid finite number`, 400, 'INVALID_WEIGHTS'));
+          }
+
+          const numVal = Number(rawVal);
+          if (!Number.isFinite(numVal)) {
+            return next(new AppError(`Weight field ${key} must be a valid finite number`, 400, 'INVALID_WEIGHTS'));
+          }
+
+          parsed[key] = numVal;
+        }
+
+        validatedWeights = parsed;
+      }
+
       const listing = await Listing.findById(req.params.id).lean();
       if (!listing) {
         return next(new AppError('Listing not found', 404, 'NOT_FOUND'));
       }
-
-      const customWeights = req.body.weights ? {
-        distanceWeight: parseFloat(req.body.weights.distanceWeight),
-        capacityWeight: parseFloat(req.body.weights.capacityWeight),
-        deadlineWeight: parseFloat(req.body.weights.deadlineWeight),
-        reliabilityWeight: parseFloat(req.body.weights.reliabilityWeight),
-      } : undefined;
 
       const scoredMatches = await matchListingToNgos({
         pickupCoordinates: listing.pickupLocation.coordinates,
         quantityKg: listing.quantityKg,
         collectBy: listing.collectBy,
         preparedAt: listing.preparedAt,
-        customWeights,
+        customWeights: validatedWeights,
       }, 10);
 
       // Populate names for candidates
